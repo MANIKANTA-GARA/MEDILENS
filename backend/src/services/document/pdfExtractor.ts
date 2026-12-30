@@ -1,6 +1,115 @@
-import { PDFParse } from 'pdf-parse';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/errors.js';
+
+function ensurePdfRuntimeGlobals(): void {
+  const g = globalThis as Record<string, unknown>;
+
+  if (typeof g.DOMMatrix === 'undefined') {
+    g.DOMMatrix = class DOMMatrixPolyfill {
+      a = 1;
+      b = 0;
+      c = 0;
+      d = 1;
+      e = 0;
+      f = 0;
+      m11 = 1;
+      m12 = 0;
+      m13 = 0;
+      m14 = 0;
+      m21 = 0;
+      m22 = 1;
+      m23 = 0;
+      m24 = 0;
+      m31 = 0;
+      m32 = 0;
+      m33 = 1;
+      m34 = 0;
+      m41 = 0;
+      m42 = 0;
+      m43 = 0;
+      m44 = 1;
+      is2D = true;
+      isIdentity = true;
+
+      constructor(init?: number[] | Float32Array | Float64Array) {
+        if (init && init.length >= 6) {
+          this.a = this.m11 = init[0] ?? 1;
+          this.b = this.m12 = init[1] ?? 0;
+          this.c = this.m21 = init[2] ?? 0;
+          this.d = this.m22 = init[3] ?? 1;
+          this.e = this.m41 = init[4] ?? 0;
+          this.f = this.m42 = init[5] ?? 0;
+        }
+      }
+
+      multiplySelf() {
+        return this;
+      }
+      preMultiplySelf() {
+        return this;
+      }
+      translateSelf(tx = 0, ty = 0) {
+        this.e += tx;
+        this.f += ty;
+        this.m41 = this.e;
+        this.m42 = this.f;
+        return this;
+      }
+      scaleSelf(sx = 1, sy = sx) {
+        this.a *= sx;
+        this.d *= sy;
+        this.m11 = this.a;
+        this.m22 = this.d;
+        return this;
+      }
+      invertSelf() {
+        return this;
+      }
+      transformPoint(point?: { x?: number; y?: number }) {
+        const x = point?.x ?? 0;
+        const y = point?.y ?? 0;
+        return {
+          x: this.a * x + this.c * y + this.e,
+          y: this.b * x + this.d * y + this.f,
+          z: 0,
+          w: 1,
+        };
+      }
+    };
+  }
+
+  if (typeof g.ImageData === 'undefined') {
+    g.ImageData = class ImageDataPolyfill {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(widthOrData: number | Uint8ClampedArray, width: number, height?: number) {
+        if (typeof widthOrData === 'number') {
+          this.width = widthOrData;
+          this.height = width;
+          this.data = new Uint8ClampedArray(widthOrData * width * 4);
+        } else {
+          this.data = widthOrData;
+          this.width = width;
+          this.height = height ?? Math.floor(widthOrData.length / (width * 4));
+        }
+      }
+    };
+  }
+
+  if (typeof g.Path2D === 'undefined') {
+    g.Path2D = class Path2DPolyfill {
+      addPath() {}
+      closePath() {}
+      moveTo() {}
+      lineTo() {}
+      bezierCurveTo() {}
+      quadraticCurveTo() {}
+      rect() {}
+      arc() {}
+    };
+  }
+}
 
 export interface PdfExtractionOutput {
   text: string;
@@ -15,6 +124,8 @@ export async function extractTextFromPdfBuffer(
   options: { maxPages?: number; renderScannedPages?: boolean } = {}
 ): Promise<PdfExtractionOutput> {
   const maxPages = options.maxPages ?? env.MAX_PDF_PAGES;
+  ensurePdfRuntimeGlobals();
+  const { PDFParse } = await import('pdf-parse');
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
   try {
     const result = await parser.getText();
