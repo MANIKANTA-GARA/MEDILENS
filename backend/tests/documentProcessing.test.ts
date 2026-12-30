@@ -68,4 +68,21 @@ describe('Synthetic document processing pipeline', () => {
     );
     expect(medOcr.text.toLowerCase()).toContain('paracetamol');
   }, 45000);
+
+  it('supports multimodal Gemini OCR transcription cleanly on medical document images', async () => {
+    const buffer = fs.readFileSync(path.join(SAMPLES_DIR, 'sample-lab-report.png'));
+    const ocr = await extractTextFromImageBuffer(buffer, {
+      geminiTranscriber: async (media) => {
+        expect(media.mimeType).toBe('image/png');
+        expect(media.base64Data.length).toBeGreaterThan(100);
+        return {
+          text: 'Hemoglobin 10.5 g/dL (Ref: 12.0 - 16.0 g/dL)',
+          confidence: 0.96,
+          is_raw_medical_scan: false,
+        };
+      },
+    });
+    expect(ocr.text.length).toBeGreaterThan(10);
+    expect(ocr.confidence).toBeGreaterThan(0.5);
+  }, 30000);
 });

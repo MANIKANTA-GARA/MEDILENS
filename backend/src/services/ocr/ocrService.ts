@@ -9,6 +9,22 @@ import { log } from '../../utils/logger.js';
 
 const require = createRequire(import.meta.url);
 
+const TESSERACT_TIMEOUT_MS = 20_000;
+
+function hasLocalTesseractRuntime(): boolean {
+  try {
+    const corePkgJson = require.resolve('tesseract.js-core/package.json');
+    const coreDir = path.dirname(corePkgJson);
+    const hasWasm =
+      fs.existsSync(path.join(coreDir, 'tesseract-core-simd.wasm')) ||
+      fs.existsSync(path.join(coreDir, 'tesseract-core-simd-lstm.wasm')) ||
+      fs.existsSync(path.join(coreDir, 'tesseract-core.wasm'));
+    return hasWasm;
+  } catch {
+    return false;
+  }
+}
+
 function resolveLocalTesseractLangPath(): string | undefined {
   try {
     const pkgJsonPath = require.resolve('@tesseract.js-data/eng/package.json');
@@ -39,16 +55,37 @@ export interface OcrOutput {
 }
 
 let sharedTesseractWorker: Promise<Worker> | null = null;
+let workerFailureCallback: ((err: Error) => void) | null = null;
+
+function resetTesseractWorker(err?: unknown): void {
+  const workerPromise = sharedTesseractWorker;
+  sharedTesseractWorker = null;
+  if (workerPromise) {
+    void workerPromise.then((w) => w.terminate()).catch(() => undefined);
+  }
+  if (workerFailureCallback && err !== undefined) {
+    const rejectFn = workerFailureCallback;
+    workerFailureCallback = null;
+    rejectFn(err instanceof Error ? err : new Error(String(err)));
+  }
+}
 
 function getTesseractWorker(): Promise<Worker> {
+  if (!hasLocalTesseractRuntime()) {
+    return Promise.reject(new Error('Tesseract WebAssembly binaries are unavailable in this runtime.'));
+  }
   if (!sharedTesseractWorker) {
     const localLangPath = resolveLocalTesseractLangPath();
     sharedTesseractWorker = createWorker('eng', 1, {
       ...(localLangPath ? { langPath: localLangPath, gzip: true } : {}),
       cacheMethod: 'none',
       errorHandler: (err) => {
+        const msg = String(err);
         if (env.NODE_ENV !== 'test') {
-          log.warn('tesseract_worker_warning', { detail: String(err).slice(0, 120) });
+          log.warn('tesseract_worker_warning', { detail: msg.slice(0, 140) });
+        }
+        if (/aborted|enoent|wasm|runtimeerror/i.test(msg)) {
+          resetTesseractWorker(new Error(msg));
         }
       },
     }).catch((err) => {
@@ -130,20 +167,39 @@ async function runTesseractOcr(pngBuffer: Buffer): Promise<{
   confidence: number;
   uncertainWords: string[];
 }> {
-  const worker = await getTesseractWorker();
-  const result = await worker.recognize(pngBuffer, {}, { text: true, blocks: true });
-  const text = (result.data.text || '').trim();
-  const rawConf = typeof result.data.confidence === 'number' ? result.data.confidence / 100 : 0.4;
-  const clampedConf = Math.max(0.05, Math.min(0.99, Number(rawConf.toFixed(2))));
-  const words =
-    result.data.blocks?.flatMap((b) =>
-      b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words))
-    ) ?? [];
-  const uncertainWords = words
-    .filter((w) => w.confidence < 75 && /\w/.test(w.text))
-    .map((w) => w.text.trim());
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  const workerFailure = new Promise<never>((_resolve, reject) => {
+    workerFailureCallback = reject;
+    timeoutHandle = setTimeout(() => {
+      resetTesseractWorker(new Error('Tesseract OCR timed out'));
+    }, TESSERACT_TIMEOUT_MS);
+  });
 
-  return { text, confidence: clampedConf, uncertainWords };
+  try {
+    const result = await Promise.race([
+      (async () => {
+        const worker = await getTesseractWorker();
+        return worker.recognize(pngBuffer, {}, { text: true, blocks: true });
+      })(),
+      workerFailure,
+    ]);
+
+    const text = (result.data.text || '').trim();
+    const rawConf = typeof result.data.confidence === 'number' ? result.data.confidence / 100 : 0.4;
+    const clampedConf = Math.max(0.05, Math.min(0.99, Number(rawConf.toFixed(2))));
+    const words =
+      result.data.blocks?.flatMap((b) =>
+        b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words))
+      ) ?? [];
+    const uncertainWords = words
+      .filter((w) => w.confidence < 75 && /\w/.test(w.text))
+      .map((w) => w.text.trim());
+
+    return { text, confidence: clampedConf, uncertainWords };
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    workerFailureCallback = null;
+  }
 }
 
 async function runGoogleVisionOcr(pngBuffer: Buffer): Promise<{ text: string; confidence: number }> {
@@ -229,6 +285,7 @@ export async function extractTextFromImageBuffer(
   let uncertainWords: string[] = [];
   let isRawScan = false;
   const provider = env.OCR_PROVIDER;
+  let effectiveProvider: string = provider;
 
   try {
     if (provider === 'gemini' && options.geminiTranscriber) {
@@ -255,7 +312,27 @@ export async function extractTextFromImageBuffer(
     }
   } catch (error) {
     if (error instanceof AppError) throw error;
-    log.warn('ocr_fallback_triggered', { provider });
+    log.warn('ocr_fallback_triggered', {
+      provider,
+      reason: error instanceof Error ? error.message.slice(0, 140) : 'unknown',
+    });
+    if (options.geminiTranscriber && provider !== 'gemini' && provider !== 'none') {
+      try {
+        const res = await options.geminiTranscriber({
+          mimeType: 'image/png',
+          base64Data: preprocessedImageBase64,
+        });
+        text = res.text.trim();
+        confidence = res.confidence;
+        isRawScan = res.is_raw_medical_scan;
+        effectiveProvider = 'gemini';
+      } catch (fallbackErr) {
+        if (fallbackErr instanceof AppError) throw fallbackErr;
+        log.warn('ocr_gemini_fallback_failed', {
+          reason: fallbackErr instanceof Error ? fallbackErr.message.slice(0, 140) : 'unknown',
+        });
+      }
+    }
   }
 
   const alnumCount = (text.match(/[a-zA-Z0-9]/g) || []).length;
@@ -276,7 +353,7 @@ export async function extractTextFromImageBuffer(
   return {
     text,
     confidence,
-    provider,
+    provider: effectiveProvider,
     preprocessedImageBase64,
     preprocessedMimeType: 'image/png',
     lowQualityWarning,

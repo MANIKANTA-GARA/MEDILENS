@@ -23,7 +23,7 @@ import {
   saveReportTranslation,
   type StoredReportBundle,
 } from '../services/storage/reportRepository.js';
-import { ServiceUnavailableError } from '../utils/errors.js';
+import { NotFoundError, ServiceUnavailableError } from '../utils/errors.js';
 import { reportLock } from '../utils/lock.js';
 import { log } from '../utils/logger.js';
 
@@ -299,11 +299,17 @@ export async function translateReportAnalysis(
       let overallNote: string | undefined;
 
       if (body.report_id) {
-        const existing = await getReportById(req.accessToken!, userId, body.report_id);
-        overallNote = existing.report.overall_note ?? undefined;
-        const cached = existing.report.translations?.[body.target_language];
-        if (cached && cached.translated_summary) {
-          return cached;
+        try {
+          const existing = await getReportById(req.accessToken!, userId, body.report_id);
+          overallNote = existing.report.overall_note ?? undefined;
+          const cached = existing.report.translations?.[body.target_language];
+          if (cached && cached.translated_summary) {
+            return cached;
+          }
+        } catch (err) {
+          if (!(err instanceof NotFoundError && body.report_id.startsWith('temp-'))) {
+            throw err;
+          }
         }
       }
 
@@ -317,7 +323,13 @@ export async function translateReportAnalysis(
       });
 
       if (body.report_id) {
-        await saveReportTranslation(req.accessToken!, userId, body.report_id, translated);
+        try {
+          await saveReportTranslation(req.accessToken!, userId, body.report_id, translated);
+        } catch (err) {
+          if (!(err instanceof NotFoundError && body.report_id.startsWith('temp-'))) {
+            throw err;
+          }
+        }
       }
 
       return translated;

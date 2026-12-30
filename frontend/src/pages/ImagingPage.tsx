@@ -24,10 +24,13 @@ export function ImagingPage() {
   const queryClient = useQueryClient();
   const { voiceEnabled } = useAccessibility();
 
+  const isTempReport = id.startsWith('temp-');
   const reportQuery = useQuery({
     queryKey: ['report', id],
     queryFn: () => api.getReport(id),
     enabled: Boolean(id),
+    staleTime: isTempReport ? 5 * 60_000 : 30_000,
+    retry: isTempReport ? false : 1,
   });
 
   const bundle = reportQuery.data;

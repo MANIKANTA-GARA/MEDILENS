@@ -105,6 +105,7 @@ export async function uploadMedicalDocument(params: {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_BASE_URL}/reports/upload`);
+    xhr.timeout = 95_000;
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
     xhr.upload.onprogress = (event) => {
@@ -112,6 +113,10 @@ export async function uploadMedicalDocument(params: {
         const pct = Math.min(95, Math.round((event.loaded / event.total) * 100));
         params.onProgress(pct);
       }
+    };
+
+    xhr.upload.onload = () => {
+      params.onProgress?.(100);
     };
 
     xhr.onload = () => {
@@ -130,8 +135,28 @@ export async function uploadMedicalDocument(params: {
           );
         }
       } catch {
+        if (xhr.status === 413) {
+          reject(
+            new ApiError(
+              'File exceeds the 4.5 MB upload limit. Please use a smaller image or compressed PDF.',
+              413,
+              'FILE_TOO_LARGE'
+            )
+          );
+          return;
+        }
         reject(new ApiError('Unexpected server response during upload', xhr.status));
       }
+    };
+
+    xhr.ontimeout = () => {
+      reject(
+        new ApiError(
+          'Document extraction took too long and timed out. Please try a clearer or smaller file.',
+          504,
+          'UPLOAD_TIMEOUT'
+        )
+      );
     };
 
     xhr.onerror = () => {

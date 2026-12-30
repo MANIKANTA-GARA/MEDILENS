@@ -323,8 +323,27 @@ export async function processUploadedDocument(params: {
     }
 
     if (pdf.isScannedPdf) {
-      lowQualityWarning =
-        'This PDF appears to be scanned or image based. Verify all extracted numbers and reference ranges carefully.';
+      if (pdf.renderedPages.length === 0 && geminiConfigured && buffer.length <= 3.5 * 1024 * 1024) {
+        try {
+          const pdfTranscription = await transcribeImageWithAI({
+            mimeType: 'application/pdf',
+            base64Data: buffer.toString('base64'),
+          });
+          if (pdfTranscription.is_raw_medical_scan) {
+            isRawScan = true;
+          } else if (pdfTranscription.text.trim().length > extractedText.length) {
+            extractedText = pdfTranscription.text.trim();
+            extractionConfidence = pdfTranscription.confidence;
+          }
+        } catch {
+          // Proceed with lowQualityWarning + inline media fallback if multimodal PDF read fails
+        }
+      }
+
+      if ((extractedText.match(/[a-zA-Z0-9]/g) || []).length < 35 || extractionConfidence < 0.7) {
+        lowQualityWarning =
+          'This PDF appears to be scanned or image based. Verify all extracted numbers and reference ranges carefully.';
+      }
       if (!mediaForStaging) {
         mediaForStaging = {
           mimeType: 'application/pdf',

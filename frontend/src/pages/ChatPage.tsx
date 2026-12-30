@@ -26,10 +26,13 @@ export function ChatPage() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [lastQuestion, setLastQuestion] = useState<string | null>(null);
 
+  const isTempReport = id.startsWith('temp-');
   const reportQuery = useQuery({
     queryKey: ['report', id],
     queryFn: () => api.getReport(id),
     enabled: Boolean(id),
+    staleTime: isTempReport ? 5 * 60_000 : 30_000,
+    retry: isTempReport ? false : 1,
   });
 
   const historyQuery = useQuery({

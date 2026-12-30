@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Sparkles } from 'lucide-react';
 import { DashboardLayout } from '../components/layout/DashboardLayout';
@@ -20,8 +20,26 @@ import type { UploadedDocumentResponse } from '../types/api';
 
 export function UploadPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const { language, setLanguage } = useAccessibility();
+  const stepTimerRef = useRef<number | null>(null);
+
+  function stopProgressTicker() {
+    if (stepTimerRef.current !== null) {
+      window.clearInterval(stepTimerRef.current);
+      stepTimerRef.current = null;
+    }
+  }
+
+  function startProgressTicker(maxPct: number, step = 2, intervalMs = 650) {
+    stopProgressTicker();
+    stepTimerRef.current = window.setInterval(() => {
+      setProgress((prev) => (prev < maxPct ? Math.min(maxPct, prev + step) : prev));
+    }, intervalMs);
+  }
+
+  useEffect(() => () => stopProgressTicker(), []);
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -78,8 +96,9 @@ export function UploadPage() {
     }
 
     setBusy(true);
-    setProgress(75);
+    setProgress(72);
     setStageLabel('Generating simple multilingual medical explanation...');
+    startProgressTicker(94, 2, 750);
 
     try {
       const wantHistory = saveHistory && historyAvailable;
@@ -113,13 +132,17 @@ export function UploadPage() {
         });
       }
 
+      stopProgressTicker();
       setProgress(100);
+      queryClient.setQueryData(['report', bundle.report.id], bundle);
       navigate(getAnalysisRoute(bundle.report));
     } catch (err) {
+      stopProgressTicker();
       setErrorMsg(
         err instanceof Error ? err.message : 'Unable to complete document analysis right now.'
       );
     } finally {
+      stopProgressTicker();
       setBusy(false);
     }
   }
@@ -146,14 +169,18 @@ export function UploadPage() {
         hintCategory: category,
         onProgress: (pct) => {
           const scaled = Math.min(45, Math.round(pct * 0.45));
-          setProgress(scaled);
+          setProgress((prev) => Math.max(prev, scaled));
           if (pct >= 90) {
             setStageLabel('Extracting text and classifying document...');
+            if (stepTimerRef.current === null) {
+              startProgressTicker(62, 2, 700);
+            }
           }
         },
       });
 
-      setProgress(60);
+      stopProgressTicker();
+      setProgress(65);
 
       if (!uploadRes.geminiConfigured) {
         setErrorMsg(
@@ -199,6 +226,7 @@ export function UploadPage() {
         isScannedOrImage: uploadRes.mimeType.startsWith('image/') || uploadRes.isScannedPdf,
       });
     } catch (err) {
+      stopProgressTicker();
       setErrorMsg(err instanceof Error ? err.message : 'Document upload failed.');
       setBusy(false);
     }
