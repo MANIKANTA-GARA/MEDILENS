@@ -102,8 +102,25 @@ export function validateStartupEnvironment(): void {
   }
 }
 
+function normalizeOriginUrl(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return withScheme.replace(/\/+$/, '');
+}
+
 export function getAllowedOrigins(): string[] {
-  return env.FRONTEND_URL.split(',')
-    .map((origin) => origin.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+  const configured = env.FRONTEND_URL.split(',')
+    .map((origin) => normalizeOriginUrl(origin))
+    .filter((origin): origin is string => Boolean(origin));
+
+  const vercelOrigins = [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]
+    .map((host) => normalizeOriginUrl(host))
+    .filter((origin): origin is string => Boolean(origin));
+
+  return [...new Set([...configured, ...vercelOrigins])];
 }

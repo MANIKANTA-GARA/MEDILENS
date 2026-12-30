@@ -17,8 +17,11 @@ import { ttsRouter } from './routes/ttsRoutes.js';
 export function createApp() {
   const app = express();
   const allowedOrigins = getAllowedOrigins();
+  const trustProxyHops = process.env.VERCEL
+    ? Math.max(1, env.TRUST_PROXY_HOPS)
+    : env.TRUST_PROXY_HOPS;
 
-  app.set('trust proxy', env.TRUST_PROXY_HOPS);
+  app.set('trust proxy', trustProxyHops);
   app.disable('x-powered-by');
   app.use(requestContext);
 
