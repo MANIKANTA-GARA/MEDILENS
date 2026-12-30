@@ -1,5 +1,6 @@
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/errors.js';
+import { log } from '../../utils/logger.js';
 
 function ensurePdfRuntimeGlobals(): void {
   const g = globalThis as Record<string, unknown>;
@@ -119,6 +120,8 @@ export interface PdfExtractionOutput {
   renderedPages: Buffer[];
 }
 
+let pdfWorkerInitialized = false;
+
 export async function extractTextFromPdfBuffer(
   buffer: Buffer,
   options: { maxPages?: number; renderScannedPages?: boolean } = {}
@@ -126,6 +129,11 @@ export async function extractTextFromPdfBuffer(
   const maxPages = options.maxPages ?? env.MAX_PDF_PAGES;
   ensurePdfRuntimeGlobals();
   const { PDFParse } = await import('pdf-parse');
+  if (!pdfWorkerInitialized) {
+    const workerModule = await import('pdf-parse/worker');
+    PDFParse.setWorker(workerModule.getData());
+    pdfWorkerInitialized = true;
+  }
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
   try {
     const result = await parser.getText();
@@ -181,6 +189,9 @@ export async function extractTextFromPdfBuffer(
         'PASSWORD_PROTECTED'
       );
     }
+    log.warn('pdf_extract_failed', {
+      reason: error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 140) : 'unknown',
+    });
     throw new AppError(
       'We could not open this PDF file. Please verify it is not damaged and try again.',
       422,
