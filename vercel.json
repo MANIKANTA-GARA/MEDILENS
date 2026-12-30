@@ -12,6 +12,7 @@
       "root": "backend",
       "framework": "express",
       "entrypoint": "src/server.ts",
+      "buildCommand": "npm run typecheck",
       "functions": {
         "src/server.ts": {
           "maxDuration": 120

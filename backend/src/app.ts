@@ -1,7 +1,7 @@
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
-import { env, getAllowedOrigins } from './config/env.js';
+import { env, getAllowedOrigins, validateStartupEnvironment } from './config/env.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { aiRateLimiter, generalRateLimiter } from './middleware/rateLimiter.js';
 import { requestContext } from './middleware/request.js';
@@ -78,4 +78,12 @@ export function createApp() {
   return app;
 }
 
+const vercelApp: express.Express | undefined = process.env.VERCEL
+  ? (() => {
+      validateStartupEnvironment();
+      return createApp();
+    })()
+  : undefined;
+
 export { aiRateLimiter };
+export default vercelApp;
